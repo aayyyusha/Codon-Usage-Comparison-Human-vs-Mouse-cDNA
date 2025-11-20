@@ -1,0 +1,177 @@
+---
+title: "Comparative Codon Usage: Human vs Mouse"
+author: "aayyy"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE)
+```
+
+# Introduction
+This analysis compares codon usage bias (RSCU values) between **Human** and **Mouse** genomes. It computes codon frequencies, performs normality tests, and visualizes results through histograms, QQ plots, and heatmaps.
+
+# Load Libraries
+```{r warning=FALSE,message=FALSE}
+library(Biostrings)
+library(dplyr)
+library(ggplot2)
+library(plotly)
+library(tidyr)
+library(nortest)
+library(htmltools)
+```
+
+# Define Genome Files
+```{r warning=FALSE,message=FALSE}
+genomes <- list(
+  Human = "Homo_sapiens.GRCh38.cdna.all.fa",
+  Mouse = "Mus_musculus.GRCm39.cdna.all.fa"
+)
+```
+
+# Function to Extract Codons
+```{r warning=FALSE,message=FALSE}
+extract_cds_codons <- function(seq) {
+  s <- as.character(seq)
+  start_pos <- regexpr("ATG", s)[1]
+  if (start_pos == -1) return(character(0))
+  coding_seq <- substring(s, start_pos)
+  codons <- substring(coding_seq,
+                      seq(1, nchar(coding_seq), 3),
+                      seq(3, nchar(coding_seq), 3))
+  codons <- codons[nchar(codons) == 3]
+  stops <- c("TAA", "TAG", "TGA")
+  stop_index <- which(codons %in% stops)
+  if (length(stop_index) > 0) codons <- codons[1:min(stop_index)]
+  return(codons)
+}
+
+codon_table <- GENETIC_CODE
+aa_df <- data.frame(codon = names(codon_table), aa = as.vector(codon_table))
+```
+
+# Process Genomes
+```{r warning=FALSE,message=FALSE, results = 'asis'}
+results_list <- list()
+top_bottom_list <- list()
+
+for (genome_name in names(genomes)) {
+  cat("\nProcessing genome:", genome_name, "\n")
+  fasta_file <- genomes[[genome_name]]
+  cdna_seqs <- readDNAStringSet(fasta_file)
+  
+  all_codons <- unlist(lapply(cdna_seqs, extract_cds_codons), use.names = FALSE)
+  
+  codon_df <- data.frame(codon = all_codons) %>%
+    count(codon, name = "obs_count") %>%
+    inner_join(aa_df, by = "codon")
+  
+  rscu_df <- codon_df %>%
+    group_by(aa) %>%
+    mutate(expected = sum(obs_count) / n(),
+           RSCU = obs_count / expected) %>%
+    ungroup() %>%
+    mutate(aa2 = ifelse(codon %in% c("TAA","TAG","TGA"), "*", aa))
+  
+  results_list[[genome_name]] <- rscu_df
+  
+  # Histogram
+  print(ggplot(rscu_df, aes(x = RSCU)) +
+    geom_histogram(binwidth = 0.25, fill = "steelblue", color = "black") +
+    labs(title = paste0(genome_name, ": RSCU Distribution"), x = "RSCU", y = "Frequency") +
+    theme_minimal())
+  
+  ad_test <- ad.test(rscu_df$RSCU)
+  print(ad_test)
+  
+  if(ad_test$p.value > 0.05){
+    print("RSCU Distribution is normal")
+  } else {
+    print("RSCU Distribution is not normal")
+  }
+  
+  print(ggplot(rscu_df, aes(sample = RSCU)) +
+    stat_qq(color = "darkred") +
+    stat_qq_line(color = "black") +
+    labs(title = "Q-Q Plot of RSCU Values", x = "Theoretical Quantiles", y = "Sample Quantiles") +
+    theme_minimal())
+  
+  rscu_df <- rscu_df %>% mutate(RSCU_one = RSCU == 1)
+  
+  print(ggplot(rscu_df, aes(x = reorder(codon, RSCU), y = RSCU, fill = aa)) +
+    geom_bar(stat = "identity") +
+    coord_flip() +
+    labs(title = paste0(genome_name, ": Codon Usage (RSCU)"), x = "Codon", y = "RSCU") +
+    theme_minimal())
+  
+  heat_plot <- ggplot(rscu_df, aes(x = aa2, y = codon, fill = RSCU,
+                                   text = paste0("Codon: ", codon,
+                                                 "<br>Amino Acid: ", aa2,
+                                                 "<br>RSCU: ", round(RSCU, 3)))) +
+    geom_tile(color = "white") +
+    geom_tile(data = subset(rscu_df, RSCU_one == TRUE),
+              aes(x = aa2, y = codon),
+              fill = NA, color = "grey", size = 0.6, inherit.aes = FALSE) +
+    scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 1) +
+    labs(title = paste0(genome_name, ": RSCU Heatmap"),
+         x = "Amino Acid", y = "Codon", fill = "RSCU") +
+    theme_minimal()
+  
+  #print(heat_plot)
+  #print(ggplotly(heat_plot, tooltip = "text"))
+  p <- ggplotly(heat_plot, tooltip = "text")
+  p
+  
+  
+  codon_table_df <- rscu_df %>%
+    group_by(aa2) %>%
+    summarize(
+      most_used = codon[which.max(RSCU)],
+      most_used_RSCU = RSCU[which.max(RSCU)],
+      least_used = codon[which.min(RSCU)],
+      least_used_RSCU = RSCU[which.min(RSCU)]
+    ) %>%
+    ungroup() %>%
+    mutate(Genome = genome_name)
+  
+  top_bottom_list[[genome_name]] <- codon_table_df
+}
+```
+
+The histogram for both mouse and human cDNA dataset show that the minimum and maximum RSCU values for human cDNA are 0.25 and 2.5 respectively while the minimum and maximum are 0.25 and 2.25 for mouse. The human RSCU value peaks in frequency at a value of 1 and so does the mouse RSCU value. 
+
+
+Additionally the QQ plot of RSCU values for human and mouse cDNA look very similar with most sample RSCU quantities close to the line of theoretical RSCU values.
+
+Lastly, the codon usage RSCU figure for mouse and human seem to display very similar values. In both charts, CTG is the codon with the highest RSCU value and TCG is the codon with the lowest RSCU value.
+
+If the heatmap is analyzed, it shows that mice and humans generally prefer entirely the same codons for each amino acid, with only very minor differences in RSCU values. The usage patterns are the same for every amino acid, which indicates that these patterns of codon usage are broadly conserved between humans and mice.
+
+# Comparison Table
+```{r warning=FALSE,message=FALSE}
+comparison_df <- bind_rows(top_bottom_list) %>%
+  mutate(
+    most_used = paste0(most_used, " (", round(most_used_RSCU, 3), ")"),
+    least_used = paste0(least_used, " (", round(least_used_RSCU, 3), ")")
+  ) %>%
+  select(Genome, aa2, most_used, least_used) %>%
+  pivot_longer(cols = c(most_used, least_used),
+               names_to = "Usage",
+               values_to = "Codon_RSCU") %>%
+  unite("Genome_Usage", Genome, Usage, sep = "_") %>%
+  pivot_wider(names_from = aa2, values_from = Codon_RSCU)
+
+print(comparison_df)
+
+write.csv(comparison_df, "codon_RSCU_comparison.csv", row.names = FALSE)
+cat("\nSaved: codon_RSCU_comparison.csv\n")
+```
+
+The codon table reflects the information provided in the charts, showing the the most and least used codons for the amino acids are the same between human and mice.
